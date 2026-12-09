@@ -10,6 +10,7 @@ Multi-tenant SaaS backend for scanning npm project dependencies for known malici
 - **Containerization**: Docker + Docker Compose
 
 ## Project Structure
+```
 packageguard/
 ├── src/
 │   ├── server.js          # Express app entry point
@@ -20,27 +21,62 @@ packageguard/
 ├── db/
 │   ├── 01_schema.sql      # Table definitions
 │   └── 02_seed.sql        # Test data
+├── frontend/              # Optional React web interface
 ├── test/
 │   ├── sample-lock.json   # Valid package-lock with risky packages
 │   └── invalid-lock.json  # Invalid file for testing
+├── frontend/              # Optional React web interface (Vite)
 ├── Dockerfile
 ├── docker-compose.yml
 ├── package.json
+├── TEST_RESULTS.md
+├── PackageGuard_Design_Brief.pdf
 └── README.md
+```
 
 ## How to Build and Start
 
 1. Ensure Docker Desktop is running.
 2. Open a terminal in the project root directory.
 3. Run:
+   ```
    docker compose up --build
+   ```
 
 The API will be available at http://localhost:3000.
-The database auto-initializes with test data on the first start.
+No `.env` file is needed: all configuration is in `docker-compose.yml`.
 
-To reset the database completely:
-   docker compose down -v
-   docker compose up --build
+## Optional: Web Frontend
+
+The API alone covers the assignment, but a React frontend is included in `frontend/`. It is not containerised and needs Node.js installed. With the API running:
+```
+cd frontend
+npm install
+npm run dev
+```
+Then open http://localhost:5173 and log in with one of the test accounts below.
+
+## Optional: Web Interface
+
+The HTTP API above is the required part of the assignment. A React frontend is also included for convenience; it is not containerised and runs separately with Node.js 20+:
+
+```
+cd frontend
+npm install
+npm run dev
+```
+
+Open http://localhost:5173 and log in with one of the test accounts below. The API must already be running on port 3000.
+
+## Initialising Test Data
+
+The database initialises automatically on the first start from `db/01_schema.sql` (tables) and `db/02_seed.sql` (plans, the two test tenants, their accounts and synthetic threat data).
+
+To reset the database and reload the test data:
+```
+docker compose down -v
+docker compose up --build
+```
 
 ## Test Credentials
 
@@ -57,40 +93,76 @@ To reset the database completely:
 ## API Endpoints
 
 **Authentication**
-- POST /auth/register : Register new organization
-- POST /auth/login : Login and receive JWT token
+- `POST /auth/register` : Register new organization
+- `POST /auth/login` : Login and receive JWT token
 
 **Projects**
-- POST /projects : Create project (requires auth)
-- GET /projects : List projects for authenticated org
-- GET /projects/:id : Get specific project (404 if not owned)
+- `POST /projects` : Create project (requires auth)
+- `GET /projects` : List projects for authenticated org
+- `GET /projects/:id` : Get specific project (404 if not owned)
 
 **Scans**
-- POST /projects/:id/scans : Upload package-lock.json (as JSON body) and scan
-- GET /projects/:id/scans : List scan history
-- GET /scans/:id : Get scan report with findings
+- `POST /projects/:id/scans` : Upload package-lock.json (as JSON body) and scan
+- `GET /projects/:id/scans` : List scan history
+- `GET /scans/:id` : Get scan report with findings
 
 **Usage**
-- GET /usage : Check monthly scan usage and limit
+- `GET /usage` : Check monthly scan usage and limit
 
-## Example Usage
+## Making Requests as Each Tenant
 
-# 1. Login
+The server identifies the tenant from the verified JWT, so to act as a tenant, log in with its account and send the token in the `Authorization: Bearer <token>` header.
+
+### Windows (PowerShell)
+```powershell
+$U = "http://localhost:3000"
+
+# Log in as Tenant A and Tenant B
+$A = (Invoke-RestMethod -Method Post -Uri "$U/auth/login" -ContentType "application/json" -Body '{"email":"alice@technova.test","password":"password123"}').token
+$B = (Invoke-RestMethod -Method Post -Uri "$U/auth/login" -ContentType "application/json" -Body '{"email":"bob@devsecure.test","password":"password123"}').token
+
+# Tenant A: create a project and scan it
+Invoke-RestMethod -Method Post -Uri "$U/projects" -Headers @{Authorization="Bearer $A"} -ContentType "application/json" -Body '{"name":"Customer Portal"}'
+$lock = Get-Content -Raw test\sample-lock.json
+Invoke-RestMethod -Method Post -Uri "$U/projects/<projectId>/scans" -Headers @{Authorization="Bearer $A"} -ContentType "application/json" -Body $lock
+
+# Tenant B: same requests with $B
+Invoke-RestMethod -Method Post -Uri "$U/projects" -Headers @{Authorization="Bearer $B"} -ContentType "application/json" -Body '{"name":"Payment Gateway"}'
+Invoke-RestMethod -Uri "$U/usage" -Headers @{Authorization="Bearer $B"}
+```
+
+### Linux / macOS / Git Bash (curl)
+```bash
+# Log in as Tenant A (use bob@devsecure.test for Tenant B)
 curl -X POST http://localhost:3000/auth/login \
   -H "Content-Type: application/json" \
   -d '{"email":"alice@technova.test","password":"password123"}'
 
-# 2. Scan project (replace <token> with the token from step 1)
-curl -X POST http://localhost:3000/projects/1/scans \
+# Create a project (replace <token> with the token from the login response)
+curl -X POST http://localhost:3000/projects \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Customer Portal"}'
+
+# Scan the project (replace <projectId> with the id returned above)
+curl -X POST http://localhost:3000/projects/<projectId>/scans \
   -H "Authorization: Bearer <token>" \
   -H "Content-Type: application/json" \
   -d @test/sample-lock.json
+
+# Check usage
+curl http://localhost:3000/usage -H "Authorization: Bearer <token>"
+```
 
 ## Acceptance Checks
 
 1. **Normal Usage**: Both tenants can complete the full workflow (create project, upload, scan, view report) on their own data.
 2. **Tenant Isolation**: Cross-tenant access attempts return HTTP 404. Data remains strictly isolated and intact.
 3. **Monthly Scan Limit**: Starter plan (10 scans) returns HTTP 429 when exhausted. Pro plan (100 scans) succeeds at the same count.
+
+## Test Results and Design Brief
+- Test results: [TEST_RESULTS.md](TEST_RESULTS.md)
+- PW5 design brief: [PackageGuard_Design_Brief.pdf](PackageGuard_Design_Brief.pdf)
 
 ## Changes During Implementation
 
