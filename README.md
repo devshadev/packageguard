@@ -164,6 +164,47 @@ curl http://localhost:3000/usage -H "Authorization: Bearer <token>"
 - Test results: [TEST_RESULTS.md](TEST_RESULTS.md)
 - PW5 design brief: [PackageGuard_Design_Brief.pdf](PackageGuard_Design_Brief.pdf)
 
+## Backup and Recovery (Practical Works 7–8)
+
+User data is stored in PostgreSQL in the Docker volume `packageguard_pgdata`. Backups are written to `backups/` on the host, outside the volume. Run all scripts from the project root:
+
+| Script | What it does |
+|---|---|
+| `scripts/backup.ps1` | `pg_dump` of the database → `backups/packageguard_<timestamp>.dump`, prints the snapshot time |
+| `scripts/simulate-failure.ps1` | Prints the start time, deletes the data volume and starts the app with a new, empty one |
+| `scripts/restore.ps1` | Restores the newest backup (or `-File <path>`) with `pg_restore` and restarts the app |
+
+### Reproducing the experiment (PowerShell)
+```powershell
+# 0. Clean start
+docker compose down -v
+docker compose up -d --build --wait
+
+# Helper + login as Tenant A
+$U = "http://localhost:3000"
+$A = (Invoke-RestMethod -Method Post -Uri "$U/auth/login" -ContentType "application/json" -Body '{"email":"alice@technova.test","password":"password123"}').token
+$H = @{Authorization="Bearer $A"}
+
+# 1. Five records, backup, two more records
+1..5 | ForEach-Object { Invoke-RestMethod -Method Post -Uri "$U/projects" -Headers $H -ContentType "application/json" -Body "{`"name`":`"Record-$_ (before backup)`"}" }
+powershell -ExecutionPolicy Bypass -File scripts\backup.ps1
+6..7 | ForEach-Object { Invoke-RestMethod -Method Post -Uri "$U/projects" -Headers $H -ContentType "application/json" -Body "{`"name`":`"Record-$_ (after backup)`"}" }
+Invoke-RestMethod -Uri "$U/projects" -Headers $H          # 7 records
+
+# 2. Failure
+powershell -ExecutionPolicy Bypass -File scripts\simulate-failure.ps1
+Invoke-RestMethod -Uri "$U/projects" -Headers $H          # empty
+
+# 3. Restore and verify
+powershell -ExecutionPolicy Bypass -File scripts\restore.ps1
+Invoke-RestMethod -Uri "$U/projects" -Headers $H          # Records 1-5 only
+Invoke-RestMethod -Method Post -Uri "$U/projects" -Headers $H -ContentType "application/json" -Body '{"name":"Record-8 (after recovery)"}'
+Invoke-RestMethod -Uri "$U/projects" -Headers $H          # new record readable
+Get-Date -Format "yyyy-MM-dd HH:mm:ss"                    # end of recovery
+```
+
+Results, timings and RTO/RPO: [BACKUP_RECOVERY_REPORT.md](BACKUP_RECOVERY_REPORT.md)
+
 ## Changes During Implementation
 
 1. **File Upload**: Changed from multipart/form-data to raw JSON body for simpler testing via curl/PowerShell, while maintaining strict server-side JSON validation.
